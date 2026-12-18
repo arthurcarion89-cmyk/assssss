@@ -105,7 +105,32 @@ function locate(then){
 }
 const dist=(a,b)=>{const R=6371e3,r=x=>x*Math.PI/180,dl=r(b.lat-a.lat),dn=r(b.lon-a.lon);
   const h=Math.sin(dl/2)**2+Math.cos(r(a.lat))*Math.cos(r(b.lat))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
-const ENDPOINTS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+const ENDPOINTS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+/* secours : Photon (recherche OSM avec biais de position) */
+const PHOTON={store:['convenience store','shop:convenience'],seven:['7-Eleven','shop:convenience'],street:['fast food','amenity:fast_food'],cafe:['cafe','amenity:cafe'],
+ resto:['restaurant','amenity:restaurant'],sights:['attraction','tourism:attraction'],temple:['temple','amenity:place_of_worship'],museum:['museum','tourism:museum'],
+ view:['viewpoint','tourism:viewpoint'],park:['park','leisure:park'],market:['market','amenity:marketplace'],bar:['bar','amenity:bar'],club:['nightclub','amenity:nightclub'],
+ spa:['massage','shop:massage'],beach:['beach','natural:beach'],mall:['mall','shop:mall']};
+async function tfetch(u,o,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);const kill=()=>c.abort();ctl.signal.addEventListener('abort',kill);
+  try{return await fetch(u,{...o,signal:c.signal})}finally{clearTimeout(t);ctl.signal.removeEventListener('abort',kill)}}
+async function overpass(q,errs){
+  for(const u of ENDPOINTS){
+    try{const r=await tfetch(u+'?data='+encodeURIComponent(q),{},14000);
+      if(r.ok){const j=await r.json();if(Array.isArray(j.elements))return j.elements;errs.push(new URL(u).host+' : réponse vide')}
+      else errs.push(new URL(u).host+' : HTTP '+r.status)}
+    catch(e){if(ctl.signal.aborted)throw e;errs.push(new URL(u).host+' : '+(e.name==='AbortError'?'trop lent':'bloqué'))}
+  }
+  return null;
+}
+async function photon(id,errs){
+  const [q,tag]=PHOTON[id]||[];if(!q)return null;
+  try{const r=await tfetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${pos.lat}&lon=${pos.lon}&osm_tag=${encodeURIComponent(tag)}&limit=50`,{},12000);
+    if(!r.ok){errs.push('photon : HTTP '+r.status);return null}
+    const j=await r.json();
+    return (j.features||[]).map(f=>({lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0],tags:{name:f.properties.name,brand:f.properties.name}}))
+      .filter(e=>dist(pos,e)<=radius*1.5);
+  }catch(e){if(ctl.signal.aborted)throw e;errs.push('photon : bloqué');return null}
+}
 async function search(){
   const c=[...FOOD,...ACTS].find(x=>x.id===sel);if(!c)return;
   document.querySelectorAll('.chip').forEach(b=>b.classList.toggle('on',b.dataset.c===sel));
@@ -113,11 +138,12 @@ async function search(){
   if(!pos){locate(search);return}
   $('list').innerHTML='<p class="msg">Recherche autour de toi…</p>';
   const parts=c.q.split(';').map(q=>`${q}(around:${radius},${pos.lat},${pos.lon});`).join('');
-  const body='data='+encodeURIComponent(`[out:json][timeout:20];(${parts});out center 80;`);
+  const q=`[out:json][timeout:15];(${parts});out center 80;`;
   ctl?.abort();ctl=new AbortController();
-  let data=null;
-  for(const u of ENDPOINTS){try{const r=await fetch(u,{method:'POST',body,headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ctl.signal});if(r.ok){data=await r.json();break}}catch(e){if(e.name==='AbortError')return}}
-  if(!data){$('list').innerHTML='<p class="msg">Service de cartes injoignable. Vérifie ta connexion (ou ton VPN en Chine) et réessaie.</p>';return}
+  const errs=[];let els=null;
+  try{els=await overpass(q,errs);if(!els)els=await photon(c.id,errs)}catch{return}
+  if(!els){$('list').innerHTML=`<p class="msg">Service de cartes injoignable. Réessaie dans une minute (ou active ton VPN en Chine).</p><p class="small mute">Détail : ${esc(errs.join(' · '))}</p>`;return}
+  const data={elements:els.map(e=>e.lat!=null&&!e.center?{...e}:e)};
   const seen=new Set();
   const items=data.elements.map(e=>{const p=e.center||{lat:e.lat,lon:e.lon},t=e.tags||{},o=
     {lat:p.lat,lon:p.lon,n:t['name:fr']||t['name:en']||t.name||t.brand||c.n,loc:'',
