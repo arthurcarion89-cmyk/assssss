@@ -55,11 +55,11 @@ h2{font-size:19px;font-weight:700;margin:26px 0 10px}
   <h2>Activités</h2><div class="cats" id="acts"></div>
   <div class="row" style="margin-top:18px"><b class="sp" id="ltitle"></b><span class="small mute" id="count"></span></div>
   <div class="list" id="list"><p class="msg">Touche « Me localiser », puis une catégorie.</p></div>
-  <p class="small mute" style="margin-top:24px">Lieux : © contributeurs OpenStreetMap. Les prix ne sont pas connus : la catégorie recommandée suit ton budget repas.</p>
+  <p class="small mute" style="margin-top:24px">Lieux : © contributeurs OpenStreetMap. Ta position, arrondie à 100 m environ, est envoyée au serveur de cartes pour la recherche ; si les serveurs européens ne répondent pas, c'est un serveur russe (maps.mail.ru) qui prend le relais. Les prix ne sont pas connus : la catégorie recommandée suit ton budget repas.</p>
 </main>
 <script>
 {
-const P=new URLSearchParams(location.search);
+const P=new URLSearchParams(location.hash.slice(1)||location.search);
 const meal=+P.get('meal')||0,cur=P.get('cur')||'EUR',rate=+P.get('rate')||1,city=P.get('city')||'',act=P.get('act'),ret=P.get('back');
 const FOOD=[
  {id:'store',n:'Supérettes',q:'nwr["shop"="convenience"]'},
@@ -105,7 +105,9 @@ function locate(then){
 }
 const dist=(a,b)=>{const R=6371e3,r=x=>x*Math.PI/180,dl=r(b.lat-a.lat),dn=r(b.lon-a.lon);
   const h=Math.sin(dl/2)**2+Math.cos(r(a.lat))*Math.cos(r(b.lat))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
-const ENDPOINTS=['https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+/* serveurs européens d'abord ; maps.mail.ru (Russie) seulement s'ils échouent. Position envoyée arrondie à ~100 m. */
+const ENDPOINTS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const near=v=>v.toFixed(3);
 /* secours : Photon (recherche OSM avec biais de position) */
 const PHOTON={store:['convenience store','shop:convenience'],seven:['7-Eleven','shop:convenience'],street:['fast food','amenity:fast_food'],cafe:['cafe','amenity:cafe'],
  resto:['restaurant','amenity:restaurant'],sights:['attraction','tourism:attraction'],temple:['temple','amenity:place_of_worship'],museum:['museum','tourism:museum'],
@@ -113,14 +115,15 @@ const PHOTON={store:['convenience store','shop:convenience'],seven:['7-Eleven','
  spa:['massage','shop:massage'],beach:['beach','natural:beach'],mall:['mall','shop:mall']};
 async function tfetch(u,o,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);const kill=()=>c.abort();ctl.signal.addEventListener('abort',kill);
   try{return await fetch(u,{...o,signal:c.signal})}finally{clearTimeout(t);ctl.signal.removeEventListener('abort',kill)}}
+let good='';
 async function overpass(q,errs){
-  const [main,...rest]=ENDPOINTS;
-  const plan=[[main,30000,0],[main,30000,2000],...rest.map(u=>[u,20000,0]),[main,40000,3000]];
+  const [a,b,last]=ENDPOINTS,ok=ENDPOINTS.find(u=>u===good);
+  const plan=[...(ok?[[ok,30000,0]]:[]),[a,12000,0],[b,10000,0],[last,30000,0],[last,40000,3000]];
   for(const [u,ms,wait] of plan){
     if(wait)await new Promise(r=>setTimeout(r,wait));
     if(errs.length)$('list').innerHTML='<p class="msg">Serveur de cartes chargé, nouvel essai… (jusqu\'à 30 s)</p>';
     try{const r=await tfetch(u+'?data='+encodeURIComponent(q),{},ms);
-      if(r.ok){const j=await r.json().catch(()=>null);if(j&&Array.isArray(j.elements))return j.elements;errs.push(new URL(u).host+' : réponse invalide')}
+      if(r.ok){const j=await r.json().catch(()=>null);if(j&&Array.isArray(j.elements)&&!(j.remark&&!j.elements.length)){good=u;return j.elements}errs.push(new URL(u).host+' : réponse invalide')}
       else errs.push(new URL(u).host+' : HTTP '+r.status)}
     catch(e){if(ctl.signal.aborted)throw e;errs.push(new URL(u).host+' : '+(e.name==='AbortError'?'trop lent':'bloqué'))}
   }
@@ -128,7 +131,7 @@ async function overpass(q,errs){
 }
 async function photon(id,errs){
   if(id!=='seven')return null;const [q,tag]=PHOTON[id];
-  try{const r=await tfetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${pos.lat}&lon=${pos.lon}&osm_tag=${encodeURIComponent(tag)}&limit=50`,{},12000);
+  try{const r=await tfetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${near(pos.lat)}&lon=${near(pos.lon)}&osm_tag=${encodeURIComponent(tag)}&limit=50`,{},12000);
     if(!r.ok){errs.push('photon : HTTP '+r.status);return null}
     const j=await r.json();
     return (j.features||[]).map(f=>({lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0],tags:{name:f.properties.name,brand:f.properties.name}}))
@@ -141,7 +144,7 @@ async function search(){
   $('ltitle').textContent=c.n;$('count').textContent='';
   if(!pos){locate(search);return}
   $('list').innerHTML='<p class="msg">Recherche autour de toi… (5 à 20 s)</p>';
-  const parts=c.q.split(';').map(q=>`${q}(around:${radius},${pos.lat},${pos.lon});`).join('');
+  const parts=c.q.split(';').map(q=>`${q}(around:${radius+100},${near(pos.lat)},${near(pos.lon)});`).join('');
   const q=`[out:json][timeout:15];(${parts});out center 80;`;
   ctl?.abort();ctl=new AbortController();
   const errs=[];let els=null;
@@ -156,7 +159,7 @@ async function search(){
     {lat:p.lat,lon:p.lon,n:t['name:fr']||t['name:en']||t.name||t.brand||c.n,loc:'',
       info:[t.cuisine?.replace(/_/g,' ').replace(/;/g,', '),t.opening_hours?'⏱ '+t.opening_hours:''].filter(Boolean).join(' · '),d:dist(pos,p)};
     if(t.name&&t.name!==o.n)o.loc=t.name;return o})
-    .filter(x=>x.lat&&!seen.has(x.n+Math.round(x.d/30))&&seen.add(x.n+Math.round(x.d/30))).sort((a,b)=>a.d-b.d).slice(0,40);
+    .filter(x=>x.lat&&x.d<=radius*1.05&&!seen.has(x.n+Math.round(x.d/30))&&seen.add(x.n+Math.round(x.d/30))).sort((a,b)=>a.d-b.d).slice(0,40);
   $('count').textContent=items.length?items.length+' résultat'+(items.length>1?'s':''):'';
   if(!items.length){$('list').innerHTML=`<p class="msg">Rien trouvé dans un rayon de ${radius>=1000?radius/1000+' km':radius+' m'}. Élargis le rayon.</p>`;return}
   const ios=/iPhone|iPad|iPod/.test(navigator.userAgent);
